@@ -104,3 +104,4 @@ jobs:
           name: winget-manifests
           path: manifests
           if-no-files-found: ignore
+          retention-days: 7
