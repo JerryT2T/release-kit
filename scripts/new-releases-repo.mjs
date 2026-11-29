@@ -14,16 +14,23 @@ for (const k of ['app', 'name']) if (!o[k]) { console.error(`missing --${k}`); p
 const owner = o.owner || 'JerryT2T';
 const repo = o.repo || `${o.app}-releases`;
 const full = `${owner}/${repo}`;
+const dry = o['dry-run'] === 'true';
+const git = (cwd, a) => execFileSync('git', a, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
 const gh = (a, ok) => { try { return execFileSync('gh', a, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim(); } catch (e) { if (ok) return null; throw new Error(e.stderr || e.message); } };
 
 const tpl = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'templates', 'RELEASES-README.md'), 'utf8')
   .replaceAll('{{NAME}}', o.name).replaceAll('{{REPO}}', full).replaceAll('{{ASSET}}', o.asset || `${o.name.replace(/\s+/g, '')}-Setup-x64.exe`)
   .replaceAll('{{SOURCE}}', o.source || 'private source repository');
 
-if (gh(['repo', 'view', full, '--json', 'name'], true) === null) {
+if (dry ? true : gh(['repo', 'view', full, '--json', 'name'], true) === null) {
   const dir = mkdtempSync(join(tmpdir(), 'nrr-'));
   writeFileSync(join(dir, 'README.md'), tpl);
-  gh(['repo', 'create', full, '--public', '--description', `${o.name} - download releases`, '--source', dir, '--push', '--homepage', o.homepage || '']);
+  // gh repo create --source needs an existing git repository with a commit
+  git(dir, ['init', '-b', 'main']);
+  git(dir, ['add', 'README.md']);
+  git(dir, ['-c', 'user.name=release-kit', '-c', 'user.email=release-kit@users.noreply.github.com', 'commit', '-m', 'Initial README']);
+  if (dry) { console.log(`dry-run ok: ${dir} (HEAD ${git(dir, ['rev-parse', '--short', 'HEAD']).trim()}), would create ${full}`); process.exit(0); }
+  gh(['repo', 'create', full, '--public', '--description', `${o.name} - download releases`, '--source', dir, '--push', ...(o.homepage ? ['--homepage', o.homepage] : [])]);
   console.log(`created ${full}`);
 } else console.log(`${full} exists`);
 

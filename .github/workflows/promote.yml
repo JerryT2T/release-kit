@@ -8,12 +8,11 @@ on:
       version:      { description: 'SemVer without leading v', required: true, type: string }
       to:           { description: 'beta | stable', required: false, type: string, default: 'stable' }
       runs-on:      { description: 'JSON runner labels', required: false, type: string, default: '"ubuntu-latest"' }
+      pointer-branch: { description: 'Branch for channels/<channel>.json. Empty = default branch of a dedicated releases repo, or release-channels when release-repo is the caller repo', required: false, type: string, default: '' }
       kit-ref:      { description: 'release-kit ref providing scripts/', required: false, type: string, default: 'v1' }
     secrets:
       RELEASES_TOKEN: { required: true }
 
-permissions:
-  contents: read
 
 jobs:
   promote:
@@ -30,6 +29,7 @@ jobs:
       - name: Promote
         env:
           GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+          RK_POINTER_BRANCH: ${{ inputs.pointer-branch }}
           RK_REPO: ${{ inputs.release-repo }}
           RK_VERSION: ${{ inputs.version }}
           RK_TO: ${{ inputs.to }}

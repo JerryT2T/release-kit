@@ -1,0 +1,73 @@
+# >>> claude (managed) >>>
+# Managed by the devops plugin — rewrite with `node <devops-plugin>/scripts/claude-ignore.js migrate`, do not edit.
+# Versioned on purpose: CLAUDE.md, .claude/settings.json, .claude/{skills,commands,hooks,agents,deep-knowledge}/,
+# .claude/project-map.md, .claude/launch.example.json, docs/concepts/.
+# Claude Code session state
+**/.claude/worktrees/
+**/.claude/todos/
+**/.claude/plans/
+**/.claude/projects/
+**/.claude/session-env/
+**/.claude/sessions/
+**/.claude/shell-snapshots/
+**/.claude/backups/
+**/.claude/telemetry/
+**/.claude/token-cache/
+**/.claude/cache/
+**/.claude/.cache/
+**/.claude/*.log
+**/.claude/token-config.json
+**/.claude/concept-active.json
+**/.claude/concept-waker-*.json
+**/.claude/concept-resume-offer.json
+**/.claude/concepts/
+**/.claude/session-opened-files.json
+**/.claude/scheduled_tasks.lock
+**/.claude/scheduled_tasks.json
+**/.claude/routines/.state/
+**/.claude/checkpoints/
+**/.claude/mailbox/
+**/.claude/agent-registry.json
+**/.claude/agent-memory-local
+**/.claude/first-run
+**/.claude/assistant-daemon-state.json
+# Per-clone settings
+**/.claude/settings.local.json
+**/.claude/launch.json
+**/.claude/devops-config.json
+# devops plugin runtime state
+**/.claude/batch-activity
+**/.claude/batch-assets/
+**/.claude/batch-mode.json
+**/.claude/batch-watchdog.lock
+**/.claude/batch.md
+**/.claude/batch-*.md
+**/.claude/auto-guide-active.json
+**/.claude/redirects/
+**/.claude/strict-mode.json
+**/.claude/run-contract.json
+**/.claude/run-contract.json.*
+**/.claude/run-contract.events.jsonl
+**/.claude/run-contract.prev.json
+**/.claude/run-contract.pending
+**/.claude/run-task.md
+**/.claude/knowledge-anchor.json
+**/.claude/knowledge-anchor.json.*
+**/.claude/merge-queue.json
+**/.claude/merge-queue.json.*
+**/.claude/runs/
+**/.claude/batch-handoff.json
+**/.claude/.ship-in-progress
+**/.claude/.ship-checkpoint.json
+**/.claude/.ship-cli-last.json
+**/.claude/.ship-carddata-*.json
+**/.claude/.ship-lockout
+**/.claude/.ship-queue
+**/.claude/.ship-watcher/
+**/.claude/handoffs/
+**/.claude/devops-livebrief/
+**/.claude/audit/
+**/.claude/rethink/
+**/.claude/local-llm/
+**/.claude/*.tmp
+# <<< claude (managed) <<<

@@ -18,6 +18,7 @@ on:
       winget-id:     { description: 'winget PackageIdentifier. Empty = winget step disabled', required: false, type: string, default: '' }
       winget-submit: { description: 'true = Komac may open the winget-pkgs PR (needs secret WINGET_TOKEN). Default false = dry run only', required: false, type: boolean, default: false }
       runs-on:       { description: 'JSON runner labels for the publish job', required: false, type: string, default: '"ubuntu-latest"' }
+      pointer-branch: { description: 'Branch for channels/<channel>.json. Empty = default branch of a dedicated releases repo, or release-channels when release-repo is the caller repo', required: false, type: string, default: '' }
       kit-ref:       { description: 'release-kit ref providing scripts/', required: false, type: string, default: 'v1' }
     secrets:
       RELEASES_TOKEN: { required: true }
@@ -27,8 +28,6 @@ on:
       url:       { description: 'Release html url', value: '${{ jobs.publish.outputs.url }}' }
       noop:      { description: 'true when the identical release already existed', value: '${{ jobs.publish.outputs.noop }}' }
 
-permissions:
-  contents: read
 
 jobs:
   publish:
@@ -56,6 +55,7 @@ jobs:
           GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
           RK_APP: ${{ inputs.app-id }}
           RK_NAME: ${{ inputs.display-name }}
+          RK_POINTER_BRANCH: ${{ inputs.pointer-branch }}
           RK_REPO: ${{ inputs.release-repo }}
           RK_CHANNEL: ${{ inputs.channel }}
           RK_VERSION: ${{ inputs.version }}
@@ -70,6 +70,9 @@ jobs:
   winget:
     needs: publish
     if: ${{ inputs.winget-id != '' && inputs.channel == 'stable' && needs.publish.outputs.noop != 'true' }}
+    # Deliberate exception to the runs-on input: this job runs bash + the Komac *Linux* binary and only
+    # touches public data (latest.json of a stable release), so it stays on a GitHub-hosted Linux runner
+    # even when the caller publishes on a self-hosted Windows runner.
     runs-on: ubuntu-latest
     steps:
       - name: Komac (dry run unless winget-submit)
@@ -101,3 +104,4 @@ jobs:
           name: winget-manifests
           path: manifests
           if-no-files-found: ignore
+          retention-days: 7
