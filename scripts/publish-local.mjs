@@ -1,0 +1,203 @@
+#!/usr/bin/env node
+// release-kit publisher. Used by .github/workflows/publish.yml AND runnable locally
+// (uses the caller's `gh` login). Node >= 20, no dependencies, needs the `gh` CLI.
+//
+//   node publish-local.mjs publish --app my-app --name "My App" --repo JerryT2T/my-app-releases \
+//        --channel alpha --version 1.2.3 --source-repo JerryT2T/my-app --source-tag alpha/v1.2.3 \
+//        --source-commit <sha> --dir ./dist [--files "MyApp-*.exe,MyApp-portable-x64.zip"] [--notes-file notes.md]
+//   node publish-local.mjs promote --repo JerryT2T/my-app-releases --version 1.2.3 [--to stable|beta]
+//
+// Every option can also come from env RK_<UPPER_SNAKE> (e.g. RK_SOURCE_TAG).
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, basename } from 'node:path';
+
+const GENERATED = ['SHA256SUMS.txt', 'latest.json'];
+const CHANNELS = ['alpha', 'beta', 'stable'];
+
+function parseArgs(argv) {
+  const [cmd, ...rest] = argv;
+  const o = {};
+  for (let i = 0; i < rest.length; i++) {
+    if (!rest[i].startsWith('--')) throw new Error(`Unexpected argument: ${rest[i]}`);
+    o[rest[i].slice(2)] = rest[++i];
+  }
+  const get = (k) => o[k] ?? process.env['RK_' + k.toUpperCase().replace(/-/g, '_')] ?? '';
+  return { cmd, get };
+}
+
+function gh(args, { input, allowFail = false } = {}) {
+  try {
+    return execFileSync('gh', args, { encoding: 'utf8', input, stdio: ['pipe', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 }).trim();
+  } catch (e) {
+    if (allowFail) return null;
+    throw new Error(`gh ${args.slice(0, 3).join(' ')} failed: ${(e.stderr || e.message).toString().trim()}`);
+  }
+}
+const ghJson = (args, opts) => { const r = gh(args, opts); return r === null ? null : JSON.parse(r || 'null'); };
+
+function need(get, keys) {
+  const missing = keys.filter((k) => !get(k));
+  if (missing.length) throw new Error(`Missing required option(s): ${missing.map((m) => '--' + m).join(', ')}`);
+}
+
+function globToRe(g) {
+  return new RegExp('^' + g.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.') + '$');
+}
+function sha256(file) { return createHash('sha256').update(readFileSync(file)).digest('hex'); }
+function kind(name) {
+  if (/-setup-/i.test(name)) return 'installer';
+  if (/portable/i.test(name) && /\.zip$/i.test(name)) return 'portable';
+  if (/\.exe$/i.test(name)) return 'exe';
+  return 'other';
+}
+const log = (m) => console.log(`[release-kit] ${m}`);
+
+function releaseByTag(repo, tag) {
+  // `gh release view` also finds drafts when the token may push to the repo.
+  const r = ghJson(['release', 'view', tag, '--repo', repo, '--json', 'tagName,isDraft,isPrerelease,isImmutable,assets,url,body'], { allowFail: true });
+  if (r) return r;
+  // drafts have no tag yet, look them up by name in the list
+  const list = ghJson(['release', 'list', '--repo', repo, '--limit', '100', '--json', 'tagName,isDraft,name']) || [];
+  const d = list.find((x) => x.isDraft && (x.tagName === tag || x.name === tag));
+  return d ? { ...d, draftOnly: true } : null;
+}
+
+function writePointer(repo, channel, manifest) {
+  // Mutable per-channel pointer on the default branch: channels/<channel>.json.
+  // Release assets are immutable, so this is the only place the *current* channel of a version is authoritative.
+  const path = `channels/${channel}.json`;
+  const content = JSON.stringify(manifest, null, 2) + '\n';
+  const existing = ghJson(['api', `repos/${repo}/contents/${path}`], { allowFail: true });
+  if (existing?.content && Buffer.from(existing.content, 'base64').toString('utf8') === content) return;
+  const args = ['api', '-X', 'PUT', `repos/${repo}/contents/${path}`, '-f', `message=release-kit: ${channel} -> v${manifest.version}`,
+    '-f', `content=${Buffer.from(content).toString('base64')}`];
+  if (existing?.sha) args.push('-f', `sha=${existing.sha}`);
+  gh(args);
+  log(`pointer ${path} -> v${manifest.version}`);
+}
+
+function publish(get) {
+  need(get, ['app', 'name', 'repo', 'channel', 'version', 'source-repo', 'source-tag', 'source-commit', 'dir']);
+  const repo = get('repo'), channel = get('channel'), version = get('version').replace(/^v/, ''), dir = get('dir');
+  if (!CHANNELS.includes(channel)) throw new Error(`channel must be one of ${CHANNELS.join('|')}`);
+  if (!/^\d+\.\d+\.\d+([-+][0-9A-Za-z.-]+)?$/.test(version)) throw new Error(`version must be semver, got "${version}"`);
+  if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) throw new Error(`repo must be owner/name, got "${repo}"`);
+  const tag = `v${version}`;
+
+  // 1. collect + verify files
+  const all = readdirSync(dir).filter((f) => statSync(join(dir, f)).isFile() && !GENERATED.includes(f));
+  const patterns = (get('files') || '*').split(/[,\n]/).map((s) => s.trim()).filter(Boolean);
+  const files = new Set();
+  for (const p of patterns) {
+    const re = globToRe(p);
+    const hit = all.filter((f) => re.test(f));
+    if (!hit.length) throw new Error(`Expected file missing: no file in ${dir} matches "${p}" (have: ${all.join(', ') || 'nothing'})`);
+    hit.forEach((f) => files.add(f));
+  }
+  const names = [...files].sort();
+  const dup = names.filter((n) => /\s/.test(n));
+  if (dup.length) throw new Error(`Asset names must not contain whitespace: ${dup.join(', ')}`);
+
+  // 2. sums + manifest
+  const info = names.map((n) => ({ name: n, size: statSync(join(dir, n)).size, sha256: sha256(join(dir, n)) }));
+  const base = `https://github.com/${repo}/releases`;
+  const manifest = {
+    schema: 1, app: get('app'), name: get('name'), version, channel, tag,
+    sourceRepo: get('source-repo'), sourceCommit: get('source-commit'),
+    publishedAt: new Date().toISOString(), notesUrl: `${base}/tag/${tag}`,
+    assets: info.map((a) => ({ name: a.name, kind: kind(a.name), size: a.size, sha256: a.sha256, url: `${base}/download/${tag}/${a.name}` })),
+  };
+  const out = mkdtempSync(join(tmpdir(), 'release-kit-'));
+  const sums = info.map((a) => `${a.sha256}  ${a.name}`).join('\n') + '\n';
+
+  // 3. idempotency
+  const existing = releaseByTag(repo, tag);
+  if (existing && !existing.isDraft && !existing.draftOnly) {
+    const have = new Map((existing.assets || []).map((a) => [a.name, a]));
+    const wantNames = [...names, ...GENERATED];
+    const missing = wantNames.filter((n) => !have.has(n));
+    const mismatch = info.filter((a) => have.has(a.name) && have.get(a.name).size !== a.size);
+    // compare the content hash via SHA256SUMS of the published release
+    let sumsOk = false;
+    try {
+      const tmp = mkdtempSync(join(tmpdir(), 'rk-chk-'));
+      gh(['release', 'download', tag, '--repo', repo, '--pattern', 'SHA256SUMS.txt', '--dir', tmp, '--clobber']);
+      sumsOk = readFileSync(join(tmp, 'SHA256SUMS.txt'), 'utf8').trim() === sums.trim();
+      rmSync(tmp, { recursive: true, force: true });
+    } catch { /* fall through to failure */ }
+    if (!missing.length && !mismatch.length && sumsOk) {
+      log(`${repo} ${tag} is already published with identical assets - nothing to do.`);
+      return writeOutputs({ tag, url: existing.url, published: 'false', noop: 'true' });
+    }
+    throw new Error(`${repo} ${tag} is already published with DIFFERENT content (missing: ${missing.join(',') || '-'}; size mismatch: ${mismatch.map((m) => m.name).join(',') || '-'}; sums equal: ${sumsOk}). Published releases are immutable - bump the version.`);
+  }
+  if (existing) { log(`removing stale draft ${tag} from an earlier failed run`); gh(['release', 'delete', tag, '--repo', repo, '--yes'], { allowFail: true }); }
+
+  writeFileSync(join(out, 'SHA256SUMS.txt'), sums);
+  writeFileSync(join(out, 'latest.json'), JSON.stringify(manifest, null, 2) + '\n');
+
+  // 4. draft -> upload -> verify -> publish
+  const notes = get('notes-file') ? readFileSync(get('notes-file'), 'utf8')
+    : get('notes') ? get('notes')
+    : `${get('name')} ${version} (${channel})\n\nBuilt from \`${get('source-tag')}\` (${get('source-commit').slice(0, 7)}).\n\nVerify downloads with \`SHA256SUMS.txt\`. Builds are unsigned - see the README for the SmartScreen note.\n`;
+  const notesFile = join(out, 'notes.md'); writeFileSync(notesFile, notes);
+  const prerelease = channel !== 'stable';
+  gh(['release', 'create', tag, '--repo', repo, '--draft', '--title', `${get('name')} ${version}`, '--notes-file', notesFile, ...(prerelease ? ['--prerelease'] : [])]);
+  const uploads = [...names.map((n) => join(dir, n)), join(out, 'SHA256SUMS.txt'), join(out, 'latest.json')];
+  gh(['release', 'upload', tag, '--repo', repo, ...uploads]);
+  const draft = ghJson(['release', 'view', tag, '--repo', repo, '--json', 'assets']);
+  const got = new Set(draft.assets.map((a) => a.name));
+  const lacking = [...names, ...GENERATED].filter((n) => !got.has(n));
+  if (lacking.length) throw new Error(`Upload incomplete, draft ${tag} left in place for inspection; missing: ${lacking.join(', ')}`);
+  gh(['release', 'edit', tag, '--repo', repo, '--draft=false', `--prerelease=${prerelease}`, `--latest=${!prerelease}`]);
+  const pub = ghJson(['release', 'view', tag, '--repo', repo, '--json', 'url,isImmutable']);
+  log(`published ${repo} ${tag} (${channel}, immutable=${pub.isImmutable}) ${pub.url}`);
+  writePointer(repo, channel, manifest);
+  writeOutputs({ tag, url: pub.url, published: 'true', noop: 'false' });
+  rmSync(out, { recursive: true, force: true });
+}
+
+function promote(get) {
+  need(get, ['repo', 'version']);
+  const repo = get('repo'), to = get('to') || 'stable', tag = `v${get('version').replace(/^v/, '')}`;
+  if (!['beta', 'stable'].includes(to)) throw new Error('--to must be beta or stable');
+  const rel = ghJson(['release', 'view', tag, '--repo', repo, '--json', 'isDraft,isPrerelease,url,body,assets']);
+  if (rel.isDraft) throw new Error(`${tag} is still a draft - publish it first`);
+  // The channel asset is immutable; read the manifest and re-emit it with the new channel as pointer.
+  const tmp = mkdtempSync(join(tmpdir(), 'rk-promote-'));
+  gh(['release', 'download', tag, '--repo', repo, '--pattern', 'latest.json', '--dir', tmp, '--clobber']);
+  const manifest = JSON.parse(readFileSync(join(tmp, 'latest.json'), 'utf8'));
+  rmSync(tmp, { recursive: true, force: true });
+  const rank = (c) => CHANNELS.indexOf(c);
+  const current = rel.isPrerelease ? (manifest.promotedTo || manifest.channel) : 'stable';
+  if (rank(to) < rank(current)) throw new Error(`${tag} is already ${current}; cannot demote to ${to}`);
+  const stable = to === 'stable';
+  const marker = `\n\n<!-- release-kit: promoted to ${to} at ${new Date().toISOString()} -->\nPromoted to **${to}** (same binaries, no rebuild).`;
+  const body = (rel.body || '').replace(/\n*<!-- release-kit: promoted[\s\S]*$/, '') + marker;
+  const f = mkdtempSync(join(tmpdir(), 'rk-notes-')); const nf = join(f, 'n.md'); writeFileSync(nf, body);
+  gh(['release', 'edit', tag, '--repo', repo, `--prerelease=${!stable}`, `--latest=${stable}`, '--notes-file', nf]);
+  rmSync(f, { recursive: true, force: true });
+  writePointer(repo, to, { ...manifest, channel: to, promotedFrom: manifest.channel, promotedAt: new Date().toISOString() });
+  log(`promoted ${repo} ${tag}: ${current} -> ${to} (assets untouched; latest.json asset still says "${manifest.channel}", use channels/${to}.json or the prerelease flag)`);
+  writeOutputs({ tag, url: rel.url, published: 'false', noop: 'false' });
+}
+
+function writeOutputs(o) {
+  if (!process.env.GITHUB_OUTPUT) return;
+  const lines = Object.entries(o).map(([k, v]) => `${k}=${v}`).join('\n') + '\n';
+  writeFileSync(process.env.GITHUB_OUTPUT, lines, { flag: 'a' });
+}
+
+try {
+  const { cmd, get } = parseArgs(process.argv.slice(2));
+  if (cmd === 'publish') publish(get);
+  else if (cmd === 'promote') promote(get);
+  else { console.error('usage: publish-local.mjs publish|promote [--option value ...]  (see header)'); process.exit(2); }
+} catch (e) {
+  console.error(`[release-kit] ERROR: ${e.message}`);
+  process.exit(1);
+}
+void basename;

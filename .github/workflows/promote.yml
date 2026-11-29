@@ -1,0 +1,36 @@
+name: release-kit promote
+
+# Reusable workflow: flips an already published release to beta/stable without rebuilding.
+on:
+  workflow_call:
+    inputs:
+      release-repo: { description: 'owner/name of the public releases repo', required: true, type: string }
+      version:      { description: 'SemVer without leading v', required: true, type: string }
+      to:           { description: 'beta | stable', required: false, type: string, default: 'stable' }
+      runs-on:      { description: 'JSON runner labels', required: false, type: string, default: '"ubuntu-latest"' }
+      kit-ref:      { description: 'release-kit ref providing scripts/', required: false, type: string, default: 'v1' }
+    secrets:
+      RELEASES_TOKEN: { required: true }
+
+permissions:
+  contents: read
+
+jobs:
+  promote:
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: JerryT2T/release-kit
+          ref: ${{ inputs.kit-ref }}
+          path: .release-kit
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Promote
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+          RK_REPO: ${{ inputs.release-repo }}
+          RK_VERSION: ${{ inputs.version }}
+          RK_TO: ${{ inputs.to }}
+        run: node .release-kit/scripts/publish-local.mjs promote

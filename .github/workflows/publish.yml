@@ -1,0 +1,103 @@
+name: release-kit publish
+
+# Reusable workflow. The caller builds, uploads an Actions artifact, then calls this.
+# Secret RELEASES_TOKEN: fine-grained PAT, Contents: read+write on the releases repo (see README).
+on:
+  workflow_call:
+    inputs:
+      app-id:        { description: 'Repo id of the app, e.g. hll-overlay', required: true, type: string }
+      display-name:  { description: 'Human readable app name', required: true, type: string }
+      release-repo:  { description: 'owner/name of the public releases repo', required: true, type: string }
+      channel:       { description: 'alpha | beta | stable', required: true, type: string }
+      version:       { description: 'SemVer without leading v, e.g. 0.15.0', required: true, type: string }
+      source-tag:    { description: 'Tag in the source repo, e.g. alpha/v0.15.0', required: true, type: string }
+      source-commit: { description: 'Full commit SHA the build came from', required: true, type: string }
+      artifact-name: { description: 'Name of the Actions artifact holding the build output', required: true, type: string }
+      files:         { description: 'Comma/newline separated globs; each must match at least one file. Default: everything', required: false, type: string, default: '*' }
+      notes:         { description: 'Optional release notes (markdown)', required: false, type: string, default: '' }
+      winget-id:     { description: 'winget PackageIdentifier. Empty = winget step disabled', required: false, type: string, default: '' }
+      winget-submit: { description: 'true = Komac may open the winget-pkgs PR (needs secret WINGET_TOKEN). Default false = dry run only', required: false, type: boolean, default: false }
+      runs-on:       { description: 'JSON runner labels for the publish job', required: false, type: string, default: '"ubuntu-latest"' }
+      kit-ref:       { description: 'release-kit ref providing scripts/', required: false, type: string, default: 'v1' }
+    secrets:
+      RELEASES_TOKEN: { required: true }
+      WINGET_TOKEN:   { required: false }
+    outputs:
+      tag:       { description: 'Release tag in the releases repo (vX.Y.Z)', value: '${{ jobs.publish.outputs.tag }}' }
+      url:       { description: 'Release html url', value: '${{ jobs.publish.outputs.url }}' }
+      noop:      { description: 'true when the identical release already existed', value: '${{ jobs.publish.outputs.noop }}' }
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    outputs:
+      tag:  ${{ steps.pub.outputs.tag }}
+      url:  ${{ steps.pub.outputs.url }}
+      noop: ${{ steps.pub.outputs.noop }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: JerryT2T/release-kit
+          ref: ${{ inputs.kit-ref }}
+          path: .release-kit
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.artifact-name }}
+          path: ${{ runner.temp }}/rk-dist
+      - name: Publish
+        id: pub
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+          RK_APP: ${{ inputs.app-id }}
+          RK_NAME: ${{ inputs.display-name }}
+          RK_REPO: ${{ inputs.release-repo }}
+          RK_CHANNEL: ${{ inputs.channel }}
+          RK_VERSION: ${{ inputs.version }}
+          RK_SOURCE_REPO: ${{ github.repository }}
+          RK_SOURCE_TAG: ${{ inputs.source-tag }}
+          RK_SOURCE_COMMIT: ${{ inputs.source-commit }}
+          RK_FILES: ${{ inputs.files }}
+          RK_DIR: ${{ runner.temp }}/rk-dist
+          RK_NOTES: ${{ inputs.notes }}
+        run: node .release-kit/scripts/publish-local.mjs publish
+
+  winget:
+    needs: publish
+    if: ${{ inputs.winget-id != '' && inputs.channel == 'stable' && needs.publish.outputs.noop != 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Komac (dry run unless winget-submit)
+        env:
+          GH_TOKEN: ${{ secrets.WINGET_TOKEN || github.token }}
+          ID: ${{ inputs.winget-id }}
+          VERSION: ${{ inputs.version }}
+          REPO: ${{ inputs.release-repo }}
+          SUBMIT: ${{ inputs.winget-submit }}
+          NAME: ${{ inputs.display-name }}
+        run: |
+          set -euo pipefail
+          # latest.json is the source of truth for installer urls
+          curl -fsSL "https://github.com/$REPO/releases/download/v$VERSION/latest.json" -o latest.json
+          URLS=$(jq -r '.assets[] | select(.kind=="installer" or .kind=="exe") | .url' latest.json)
+          [ -n "$URLS" ] || { echo "no installer/exe asset in latest.json"; exit 1; }
+          gh release download --repo russellbanks/Komac --pattern '*x86_64-unknown-linux-gnu*' --dir komac-dl
+          mkdir komac && tar -xf komac-dl/* -C komac
+          chmod +x komac/komac
+          # NEVER add --submit here unless the caller explicitly opted in (winget-submit: true)
+          if [ "$SUBMIT" = "true" ]; then
+            ./komac/komac update "$ID" --version "$VERSION" --urls $URLS --submit --token "$GH_TOKEN"
+          else
+            ./komac/komac update "$ID" --version "$VERSION" --urls $URLS --dry-run --output manifests || echo "::warning::komac dry run unavailable; see docs/winget.md"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: ${{ inputs.winget-submit != true }}
+        with:
+          name: winget-manifests
+          path: manifests
+          if-no-files-found: ignore
