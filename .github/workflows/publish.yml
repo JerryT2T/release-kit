@@ -70,6 +70,9 @@ jobs:
   winget:
     needs: publish
     if: ${{ inputs.winget-id != '' && inputs.channel == 'stable' && needs.publish.outputs.noop != 'true' }}
+    # Deliberate exception to the runs-on input: this job runs bash + the Komac *Linux* binary and only
+    # touches public data (latest.json of a stable release), so it stays on a GitHub-hosted Linux runner
+    # even when the caller publishes on a self-hosted Windows runner.
     runs-on: ubuntu-latest
     steps:
       - name: Komac (dry run unless winget-submit)

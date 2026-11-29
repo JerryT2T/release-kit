@@ -15,7 +15,9 @@ import { mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync, rmSync
 import { tmpdir } from 'node:os';
 import { join, basename } from 'node:path';
 
-const GENERATED = ['SHA256SUMS.txt', 'latest.json'];
+import { isHigherThanAll } from './semver.mjs';
+
+const GENERATED =['SHA256SUMS.txt', 'latest.json'];
 const CHANNELS = ['alpha', 'beta', 'stable'];
 
 function parseArgs(argv) {
@@ -64,6 +66,14 @@ function releaseByTag(repo, tag) {
   const list = ghJson(['release', 'list', '--repo', repo, '--limit', '100', '--json', 'tagName,isDraft,name']) || [];
   const d = list.find((x) => x.isDraft && (x.tagName === tag || x.name === tag));
   return d ? { ...d, draftOnly: true } : null;
+}
+
+// True when `version` is higher (SemVer) than every other published stable release, i.e. it may become "latest".
+// Otherwise the caller passes --latest=false so the existing latest stays untouched.
+function shouldBeLatest(repo, version, selfTag) {
+  const out = gh(['api', '--paginate', `repos/${repo}/releases?per_page=100`, '--jq', '.[] | select(.draft==false and .prerelease==false) | .tag_name']);
+  const tags = out.split(/\r?\n/).map((s) => s.trim()).filter((t) => t && t !== selfTag);
+  return isHigherThanAll(version, tags);
 }
 
 // Branch for pointer files: explicit option > 'release-channels' when the releases repo is also the
@@ -175,14 +185,22 @@ function publish(get) {
     : `${get('name')} ${version} (${channel})\n\nBuilt from \`${get('source-tag')}\` (${get('source-commit').slice(0, 7)}).\n\nVerify downloads with \`SHA256SUMS.txt\`. Builds are unsigned - see the README for the SmartScreen note.\n`;
   const notesFile = join(out, 'notes.md'); writeFileSync(notesFile, notes);
   const prerelease = channel !== 'stable';
-  gh(['release', 'create', tag, '--repo', repo, '--draft', '--title', `${get('name')} ${version}`, '--notes-file', notesFile, ...(prerelease ? ['--prerelease'] : [])]);
+  // Same-repo release (source commit exists in the releases repo): tag must land on the built commit,
+  // not on the default branch head. Dedicated releases repos do not have the commit, so no target there.
+  const sourceCommit = get('source-commit');
+  const commitHere = /^[0-9a-f]{40}$/i.test(sourceCommit) && gh(['api', `repos/${repo}/commits/${sourceCommit}`, '--jq', '.sha'], { allowFail: true });
+  const target = commitHere ? ['--target', sourceCommit] : [];
+  if (!target.length) log(`source commit not in ${repo}; tag ${tag} will point at its default branch head`);
+  gh(['release', 'create', tag, '--repo', repo, '--draft', '--title', `${get('name')} ${version}`, '--notes-file', notesFile, ...target, ...(prerelease ? ['--prerelease'] : [])]);
   const uploads = [...names.map((n) => join(dir, n)), join(out, 'SHA256SUMS.txt'), join(out, 'latest.json')];
   gh(['release', 'upload', tag, '--repo', repo, ...uploads]);
   const draft = ghJson(['release', 'view', tag, '--repo', repo, '--json', 'assets']);
   const got = new Set(draft.assets.map((a) => a.name));
   const lacking = [...names, ...GENERATED].filter((n) => !got.has(n));
   if (lacking.length) throw new Error(`Upload incomplete, draft ${tag} left in place for inspection; missing: ${lacking.join(', ')}`);
-  gh(['release', 'edit', tag, '--repo', repo, '--draft=false', `--prerelease=${prerelease}`, `--latest=${!prerelease}`]);
+  const makeLatest = !prerelease && shouldBeLatest(repo, version, tag);
+  if (!prerelease && !makeLatest) log(`${tag} is not higher than the current latest release; latest stays untouched`);
+  gh(['release', 'edit', tag, '--repo', repo, '--draft=false', `--prerelease=${prerelease}`, `--latest=${makeLatest}`]);
   const pub = ghJson(['release', 'view', tag, '--repo', repo, '--json', 'url,isImmutable']);
   log(`published ${repo} ${tag} (${channel}, immutable=${pub.isImmutable}) ${pub.url}`);
   writePointer(repo, channel, manifest, pointerBranch(get, repo, get('source-repo')));
@@ -208,7 +226,9 @@ function promote(get) {
   const marker = `\n\n<!-- release-kit: promoted to ${to} at ${new Date().toISOString()} -->\nPromoted to **${to}** (same binaries, no rebuild).`;
   const body = (rel.body || '').replace(/\n*<!-- release-kit: promoted[\s\S]*$/, '') + marker;
   const f = mkdtempSync(join(tmpdir(), 'rk-notes-')); const nf = join(f, 'n.md'); writeFileSync(nf, body);
-  gh(['release', 'edit', tag, '--repo', repo, `--prerelease=${!stable}`, `--latest=${stable}`, '--notes-file', nf]);
+  const makeLatest = stable && shouldBeLatest(repo, tag.slice(1), tag);
+  if (stable && !makeLatest) log(`${tag} is not higher than the current latest release; latest stays untouched`);
+  gh(['release', 'edit', tag, '--repo', repo, `--prerelease=${!stable}`, `--latest=${makeLatest}`, '--notes-file', nf]);
   rmSync(f, { recursive: true, force: true });
   writePointer(repo, to, { ...manifest, channel: to, promotedFrom: manifest.channel, promotedAt: new Date().toISOString() }, pointerBranch(get, repo, manifest.sourceRepo));
   log(`promoted ${repo} ${tag}: ${current} -> ${to} (assets untouched; latest.json asset still says "${manifest.channel}", use channels/${to}.json or the prerelease flag)`);

@@ -13,7 +13,7 @@ Shared release publishing for JerryT2T apps: a public reusable GitHub Actions wo
 
 **Repos.** Public source repo -> hosts its own releases. Private source repo -> public `JerryT2T/<repo>-releases` (no source, README, immutable releases on). Private source repos get tags + CHANGELOG only, no Release objects.
 
-**Tags.** Source repo: `alpha/vX.Y.Z`, `beta/vX.Y.Z`, `stable/vX.Y.Z`. Releases repo: one release per version, tag `vX.Y.Z`. alpha/beta -> prerelease; stable -> full release and "latest".
+**Tags.** Source repo: `alpha/vX.Y.Z`, `beta/vX.Y.Z`, `stable/vX.Y.Z`. Releases repo: one release per version, tag `vX.Y.Z`. alpha/beta -> prerelease; stable -> full release; it becomes "latest" only when its version is higher (SemVer) than the repo's current latest release, otherwise latest stays untouched. In a same-repo setup the tag is created on the built source commit (`--target`).
 
 **Assets** (versionless names, always):
 
@@ -107,9 +107,9 @@ jobs:
 
 Private repo: set `runs-on: [self-hosted, windows]` on `build` (and `runs-on: '["self-hosted","windows"]'` for publish; the runner needs Node 20 and `gh` - Node is installed by the workflow). Never attach a self-hosted runner to a public repo.
 
-**publish.yml inputs:** `app-id`, `display-name`, `release-repo`, `channel`, `version`, `source-tag`, `source-commit`, `artifact-name` (all required); `files` (globs, each must match, default `*`), `notes`, `winget-id` (empty = off), `winget-submit` (default false), `runs-on` (JSON, default `"ubuntu-latest"`), `kit-ref` (default `v1`). **Secrets:** `RELEASES_TOKEN` (required), `WINGET_TOKEN` (optional). **Outputs:** `tag`, `url`, `noop`.
+**publish.yml inputs:** `app-id`, `display-name`, `release-repo`, `channel`, `version`, `source-tag`, `source-commit`, `artifact-name` (all required); `files` (globs, each must match, default `*`), `notes`, `winget-id` (empty = off), `winget-submit` (default false), `runs-on` (JSON, default `"ubuntu-latest"`; applies to the publish job only - the optional winget job always runs on `ubuntu-latest` because it uses the Komac Linux binary and only reads public data), `pointer-branch` (branch for `channels/<channel>.json`; empty = default branch of a dedicated releases repo, `release-channels` when the releases repo is the caller repo), `kit-ref` (default `v1`). **Secrets:** `RELEASES_TOKEN` (required), `WINGET_TOKEN` (optional). **Outputs:** `tag`, `url`, `noop`.
 
-**promote.yml** inputs: `release-repo`, `version`, `to` (`beta`|`stable`, default stable), `runs-on`, `kit-ref`; secret `RELEASES_TOKEN`. Trigger it from a `workflow_dispatch` or from the `stable/vX.Y.Z` tag workflow when that version already exists as prerelease.
+**promote.yml** inputs: `release-repo`, `version`, `to` (`beta`|`stable`, default stable), `runs-on`, `pointer-branch` (same meaning as in publish.yml), `kit-ref`; secret `RELEASES_TOKEN`. Trigger it from a `workflow_dispatch` or from the `stable/vX.Y.Z` tag workflow when that version already exists as prerelease.
 
 Same-repo releases (source repo = releases repo) can pass `RELEASES_TOKEN: ${{ secrets.GITHUB_TOKEN }}` with `permissions: contents: write` in the caller; this is how the kit is self-tested.
 
