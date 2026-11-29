@@ -110,6 +110,8 @@ Private repo: set `runs-on: [self-hosted, windows]` on `build` (and `runs-on: '[
 
 **promote.yml** inputs: `release-repo`, `version`, `to` (`beta`|`stable`, default stable), `runs-on`, `kit-ref`; secret `RELEASES_TOKEN`. Trigger it from a `workflow_dispatch` or from the `stable/vX.Y.Z` tag workflow when that version already exists as prerelease.
 
+Same-repo releases (source repo = releases repo) can pass `RELEASES_TOKEN: ${{ secrets.GITHUB_TOKEN }}` with `permissions: contents: write` in the caller; this is how the kit is self-tested.
+
 ### RELEASES_TOKEN (you create it, the kit never does)
 
 1. GitHub -> Settings -> Developer settings -> Fine-grained tokens -> Generate.
