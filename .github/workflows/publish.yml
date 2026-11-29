@@ -18,6 +18,7 @@ on:
       winget-id:     { description: 'winget PackageIdentifier. Empty = winget step disabled', required: false, type: string, default: '' }
       winget-submit: { description: 'true = Komac may open the winget-pkgs PR (needs secret WINGET_TOKEN). Default false = dry run only', required: false, type: boolean, default: false }
       runs-on:       { description: 'JSON runner labels for the publish job', required: false, type: string, default: '"ubuntu-latest"' }
+      pointer-branch: { description: 'Branch for channels/<channel>.json. Empty = default branch of a dedicated releases repo, or release-channels when release-repo is the caller repo', required: false, type: string, default: '' }
       kit-ref:       { description: 'release-kit ref providing scripts/', required: false, type: string, default: 'v1' }
     secrets:
       RELEASES_TOKEN: { required: true }
@@ -54,6 +55,7 @@ jobs:
           GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
           RK_APP: ${{ inputs.app-id }}
           RK_NAME: ${{ inputs.display-name }}
+          RK_POINTER_BRANCH: ${{ inputs.pointer-branch }}
           RK_REPO: ${{ inputs.release-repo }}
           RK_CHANNEL: ${{ inputs.channel }}
           RK_VERSION: ${{ inputs.version }}
