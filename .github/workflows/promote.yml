@@ -12,8 +12,6 @@ on:
     secrets:
       RELEASES_TOKEN: { required: true }
 
-permissions:
-  contents: read
 
 jobs:
   promote:

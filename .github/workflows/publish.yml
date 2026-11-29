@@ -27,8 +27,6 @@ on:
       url:       { description: 'Release html url', value: '${{ jobs.publish.outputs.url }}' }
       noop:      { description: 'true when the identical release already existed', value: '${{ jobs.publish.outputs.noop }}' }
 
-permissions:
-  contents: read
 
 jobs:
   publish:
