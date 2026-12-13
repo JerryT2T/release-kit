@@ -25,6 +25,8 @@ Shared release publishing for JerryT2T apps: a public reusable GitHub Actions wo
 | `SHA256SUMS.txt` | always, `<sha256>  <name>` per line |
 | `latest.json` | always |
 
+**Brand kit.** An app repo may carry `brand/icon.png` (512x512) and `brand/promo.jpg` (1200x630 detail image, also `.png`/`.webp`). Every publish into a dedicated releases repo mirrors them to `brand/` on its default branch (input `brand-path` / `--brand-path` for a shared releases repo, e.g. `brand/<app-id>`), so download pages and the hub read the current icon from the public repo. Unchanged files are not rewritten; a failed mirror never fails the release. By hand: `publish-local.mjs brand --repo o/r [--brand-dir brand] [--brand-path brand]`.
+
 **Download links** (stable): `https://github.com/<owner>/<releases-repo>/releases/latest/download/<asset>`. Version, size and hash come from `latest.json` (`.../releases/latest/download/latest.json`). winget uses versioned URLs.
 
 **latest.json**
