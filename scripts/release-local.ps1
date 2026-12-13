@@ -46,7 +46,7 @@ try {
   }
   if ($DryRun) { Write-Host "DryRun: would publish $dist via $script"; Get-ChildItem $dist | Select-Object Name, Length; return }
   node $script publish --app $AppId --name $DisplayName --repo $ReleaseRepo --channel $channel --version $version `
-    --source-repo $srcRepo --source-tag $Tag --source-commit $commit --dir $dist --files $Files
+    --source-repo $srcRepo --source-tag $Tag --source-commit $commit --dir $dist --files $Files --brand-dir (Join-Path $wt 'brand')
   if ($LASTEXITCODE -ne 0) { throw "publish-local failed ($LASTEXITCODE)" }
 }
 finally {

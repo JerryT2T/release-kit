@@ -7,11 +7,17 @@
 //        --source-commit <sha> --dir ./dist [--files "MyApp-*.exe,MyApp-portable-x64.zip"] [--notes-file notes.md]
 //   node publish-local.mjs pointer --repo o/r --channel alpha --manifest latest.json [--pointer-branch release-channels]
 //   node publish-local.mjs promote --repo JerryT2T/my-app-releases --version 1.2.3 [--to stable|beta]
+//   node publish-local.mjs brand --repo JerryT2T/my-app-releases [--brand-dir brand] [--brand-path brand]
+//
+// Brand kit: publish also mirrors the source repo's brand/icon.png and brand/promo.(jpg|png|webp)
+// (--brand-dir, default ./brand when it exists) to <brand-path> on the releases repo's default branch,
+// so a hub that reads the public releases repo shows the current icon and detail image. Skipped when
+// the releases repo is the source repo (its brand/ is already public) or no brand dir exists.
 //
 // Every option can also come from env RK_<UPPER_SNAKE> (e.g. RK_SOURCE_TAG).
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, basename } from 'node:path';
 
@@ -119,6 +125,29 @@ function pointerCmd(get) {
   writePointer(get('repo'), get('channel'), m, pointerBranch(get, get('repo'), m.sourceRepo));
 }
 
+const BRAND_FILES = /^(icon\.png|promo\.(jpe?g|png|webp))$/i;
+// Mirrors brand files into the releases repo's default branch; unchanged files are left alone (blob sha compare).
+function mirrorBrand(repo, dir, path = 'brand') {
+  if (!dir || !existsSync(dir)) { log('brand: no brand dir, skipped'); return; }
+  const files = readdirSync(dir).filter((f) => BRAND_FILES.test(f));
+  if (!files.length) { log(`brand: nothing to mirror in ${dir}`); return; }
+  for (const f of files) {
+    const buf = readFileSync(join(dir, f));
+    const target = `${path.replace(/\/+$/, '')}/${f}`;
+    const blobSha = createHash('sha1').update(`blob ${buf.length}\0`).update(buf).digest('hex');
+    if (process.env.RK_DRY_RUN === 'true') { log(`dry-run: would write ${repo}:${target}`); continue; }
+    const existing = ghJson(['api', `repos/${repo}/contents/${target}`], { allowFail: true });
+    if (existing?.sha === blobSha) continue;
+    const body = { message: `release-kit: brand ${f}`, content: buf.toString('base64'), ...(existing?.sha ? { sha: existing.sha } : {}) };
+    gh(['api', '-X', 'PUT', `repos/${repo}/contents/${target}`, '--input', '-'], { input: JSON.stringify(body) });
+    log(`brand ${target} updated`);
+  }
+}
+function brandCmd(get) {
+  need(get, ['repo']);
+  mirrorBrand(get('repo'), get('brand-dir') || 'brand', get('brand-path') || 'brand');
+}
+
 function publish(get) {
   need(get, ['app', 'name', 'repo', 'channel', 'version', 'source-repo', 'source-tag', 'source-commit', 'dir']);
   const repo = get('repo'), channel = get('channel'), version = get('version').replace(/^v/, ''), dir = get('dir');
@@ -204,6 +233,8 @@ function publish(get) {
   const pub = ghJson(['release', 'view', tag, '--repo', repo, '--json', 'url,isImmutable']);
   log(`published ${repo} ${tag} (${channel}, immutable=${pub.isImmutable}) ${pub.url}`);
   writePointer(repo, channel, manifest, pointerBranch(get, repo, get('source-repo')));
+  // Best effort: a failed brand mirror never fails a published release.
+  if (repo !== get('source-repo')) { try { mirrorBrand(repo, get('brand-dir') || 'brand', get('brand-path') || 'brand'); } catch (e) { log(`brand mirror failed: ${e.message}`); } }
   writeOutputs({ tag, url: pub.url, published: 'true', noop: 'false' });
   rmSync(out, { recursive: true, force: true });
 }
@@ -246,7 +277,8 @@ try {
   if (cmd === 'publish') publish(get);
   else if (cmd === 'promote') promote(get);
   else if (cmd === 'pointer') pointerCmd(get);
-  else { console.error('usage: publish-local.mjs publish|promote [--option value ...]  (see header)'); process.exit(2); }
+  else if (cmd === 'brand') brandCmd(get);
+  else { console.error('usage: publish-local.mjs publish|promote|pointer|brand [--option value ...]  (see header)'); process.exit(2); }
 } catch (e) {
   console.error(`[release-kit] ERROR: ${e.message}`);
   process.exit(1);
